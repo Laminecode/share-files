@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Peer Interface</title>
+    <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+    <div class="container">
+        <div id="peer-info" class="panel"></div>
+        <div class="panel">
+            <h2>Network</h2>
+            <div>
+                <input type="text" id="connect-to" placeholder="Peer address to connect">
+                <button onclick="connectToPeer()">Connect</button>
+                <button onclick="listPeers()">Refresh Peers</button>
+            </div>
+            <div class="peer-list" id="peer-list"></div>
+        </div>
+        <div class="panel">
+            <h2>Files</h2>
+            <div>
+                <input type="file" id="file-input">
+                <button onclick="shareFile(document.getElementById('file-input'))">Share File</button>
+                <button onclick="discoverFiles()">Discover Files</button>
+            </div>
+            <div id="shared-files-list">
+                <h4>Your Shared Files</h4>
+                <div id="local-files"></div>
+            </div>
+            <div id="file-results">
+                <h3>Available Files</h3>
+                <div id="files-list"></div>
+            </div>
+        </div>
+    </div>
+    <script src="script.js"></script>
+</body>
+</html>

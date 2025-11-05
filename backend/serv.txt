@@ -1,0 +1,326 @@
+package main
+
+import (
+	"bufio"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+const (
+	BUFFER_SIZE           = 4096
+	WEBSOCKET_BUFFER_SIZE = 1024
+)
+
+var upgrader = websocket.Upgrader{
+	ReadBufferSize:  WEBSOCKET_BUFFER_SIZE,
+	WriteBufferSize: WEBSOCKET_BUFFER_SIZE,
+}
+
+type Peer struct {
+	Address        string
+	Peers          []string
+	SharedFiles    map[string]string
+	Listener       net.Listener
+	mu             sync.Mutex
+	DownloadDir    string
+	WebSocketConns map[string]*websocket.Conn
+}
+
+type PeerManager struct {
+	peers map[string]*Peer
+	mu    sync.RWMutex
+}
+
+type FileInfo struct {
+	Name string `json:"name"`
+	Peer string `json:"peer"`
+	Size int64  `json:"size,omitempty"`
+}
+
+func NewPeerManager() *PeerManager {
+	return &PeerManager{
+		peers: make(map[string]*Peer),
+	}
+}
+
+func (pm *PeerManager) StartHTTPServer(port string) {
+	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFile(w, r, "../frontend/public/index.html")
+	})
+
+	http.HandleFunc("/api/create-peer", pm.handleCreatePeer)
+	http.HandleFunc("/api/peer/", pm.peerHandler)
+
+	log.Printf("Starting HTTP server on :%s", port)
+	log.Fatal(http.ListenAndServe(":"+port, nil))
+}
+
+func (pm *PeerManager) peerHandler(w http.ResponseWriter, r *http.Request) {
+	pathParts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/peer/"), "/")
+	if len(pathParts) < 2 {
+		http.Error(w, "Invalid path", http.StatusBadRequest)
+		return
+	}
+
+	peerID := pathParts[0]
+	endpoint := pathParts[1]
+
+	pm.mu.RLock()
+	peer, exists := pm.peers[peerID]
+	pm.mu.RUnlock()
+
+	if !exists {
+		http.Error(w, "Peer not found", http.StatusNotFound)
+		return
+	}
+
+	switch endpoint {
+	case "connect":
+		pm.handleConnect(peer, w, r)
+	case "list":
+		pm.handleList(peer, w, r)
+	case "files":
+		pm.handleFiles(peer, w, r)
+	case "share":
+		pm.handleShare(peer, w, r)
+	case "request":
+		pm.handleRequest(peer, w, r)
+	default:
+		http.Error(w, "Invalid endpoint", http.StatusNotFound)
+	}
+}
+
+func (pm *PeerManager) handleCreatePeer(w http.ResponseWriter, r *http.Request) {
+	var params struct {
+		Address       string `json:"address"`
+		SuperPeerAddr string `json:"superPeerAddr"`
+		ShareDir      string `json:"shareDir"`
+		DownloadDir   string `json:"downloadDir"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&params); err != nil {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+
+	peer, err := createPeer(params.Address, params.SuperPeerAddr, params.ShareDir, params.DownloadDir)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("Failed to create peer: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	peerID := generatePeerID()
+	pm.mu.Lock()
+	pm.peers[peerID] = peer
+	pm.mu.Unlock()
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]string{
+		"peerId":  peerID,
+		"address": peer.Address,
+	})
+}
+
+func (pm *PeerManager) handleConnect(peer *Peer, w http.ResponseWriter, r *http.Request) {
+	peerAddress := r.URL.Query().Get("address")
+	if peerAddress == "" {
+		http.Error(w, "Missing 'address' parameter", http.StatusBadRequest)
+		return
+	}
+
+	err := peer.ConnectToPeer(peerAddress)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("Failed to connect to peer: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	w.WriteHeader(http.StatusOK)
+	fmt.Fprintf(w, "Connected to peer: %s", peerAddress)
+}
+
+func (pm *PeerManager) handleList(peer *Peer, w http.ResponseWriter, r *http.Request) {
+	peer.mu.Lock()
+	peers := peer.Peers
+	peer.mu.Unlock()
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(peers)
+}
+
+func (pm *PeerManager) handleFiles(peer *Peer, w http.ResponseWriter, r *http.Request) {
+	files, err := peer.DiscoverFiles()
+	if err != nil {
+		http.Error(w, fmt.Sprintf("Failed to discover files: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(files)
+}
+
+func (pm *PeerManager) handleShare(peer *Peer, w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		http.Error(w, "Failed to get file from request", http.StatusBadRequest)
+		return
+	}
+	defer file.Close()
+
+	destPath := filepath.Join(peer.DownloadDir, header.Filename)
+	outFile, err := os.Create(destPath)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("Failed to create file: %v", err), http.StatusInternalServerError)
+		return
+	}
+	defer outFile.Close()
+
+	_, err = io.Copy(outFile, file)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("Failed to save file: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	peer.mu.Lock()
+	peer.SharedFiles[header.Filename] = destPath
+	peer.mu.Unlock()
+
+	pm.notifyFileUpdate(peer, header.Filename)
+
+	w.WriteHeader(http.StatusOK)
+	fmt.Fprintf(w, "File shared successfully: %s", header.Filename)
+}
+
+func (pm *PeerManager) handleRequest(peer *Peer, w http.ResponseWriter, r *http.Request) {
+	peerAddr := r.URL.Query().Get("peer")
+	fileName := r.URL.Query().Get("file")
+
+	if peerAddr == "" || fileName == "" {
+		http.Error(w, "Missing peer or file parameter", http.StatusBadRequest)
+		return
+	}
+
+	if peerAddr == peer.Address {
+		filePath, exists := peer.SharedFiles[fileName]
+		if !exists {
+			http.Error(w, "File not found", http.StatusNotFound)
+			return
+		}
+		http.ServeFile(w, r, filePath)
+		return
+	}
+
+	err := peer.RequestFile(peerAddr, fileName)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	downloadedPath := filepath.Join(peer.DownloadDir, fileName)
+	http.ServeFile(w, r, downloadedPath)
+}
+
+func (pm *PeerManager) notifyFileUpdate(peer *Peer, fileName string) {
+	peer.mu.Lock()
+	defer peer.mu.Unlock()
+
+	fileInfo := FileInfo{
+		Name: fileName,
+		Peer: peer.Address,
+	}
+
+	for _, conn := range peer.WebSocketConns {
+		msg := map[string]interface{}{
+			"type": "file-update",
+			"file": fileInfo,
+		}
+		if err := conn.WriteJSON(msg); err != nil {
+			log.Printf("Error notifying peer about file update: %v", err)
+		}
+	}
+}
+
+func generatePeerID() string {
+	b := make([]byte, 16)
+	_, err := rand.Read(b)
+	if err != nil {
+		return fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
+func createPeer(address, superPeerAddr, shareDir, downloadDir string) (*Peer, error) {
+	var absShareDir, absDownloadDir string
+	var err error
+
+	if shareDir != "" {
+		absShareDir, err = filepath.Abs(shareDir)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get absolute path for share directory: %v", err)
+		}
+		if err := os.MkdirAll(absShareDir, 0755); err != nil {
+			return nil, fmt.Errorf("failed to create share directory: %v", err)
+		}
+	}
+
+	if downloadDir != "" {
+		absDownloadDir, err = filepath.Abs(downloadDir)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get absolute path for download directory: %v", err)
+		}
+		if err := os.MkdirAll(absDownloadDir, 0755); err != nil {
+			return nil, fmt.Errorf("failed to create download directory: %v", err)
+		}
+	}
+
+	peer := &Peer{
+		Address:        address,
+		Peers:          []string{superPeerAddr},
+		SharedFiles:    make(map[string]string),
+		DownloadDir:    absDownloadDir,
+		WebSocketConns: make(map[string]*websocket.Conn),
+	}
+
+	if absShareDir != "" {
+		if _, err := os.Stat(absShareDir); err == nil {
+			if err := peer.loadSharedFiles(absShareDir); err != nil {
+				log.Printf("Error loading shared files: %v", err)
+			}
+		}
+	}
+
+	go peer.StartServer()
+
+	if err := peer.ConnectToPeer(superPeerAddr); err != nil {
+		return nil, fmt.Errorf("failed to connect to super peer: %v", err)
+	}
+
+	return peer, nil
+}
+
+// Remaining Peer methods unchanged from previous implementation
+// (StartServer, handleConnection, loadSharedFiles, DiscoverFiles, 
+// RequestFile, sendFile, contains, etc.)
+// ...
+
+// Note: Include all the remaining Peer methods from the original services.go
+// They should remain unchanged except for the modifications already shown

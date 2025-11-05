@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>P2P Network Manager</title>
+    <style>
+        .container {
+            max-width: 800px;
+            margin: 2rem auto;
+            padding: 20px;
+            font-family: Arial, sans-serif;
+        }
+        
+        .header {
+            text-align: center;
+            margin-bottom: 2rem;
+        }
+        
+        .creation-panel {
+            border: 2px dashed #ccc;
+            padding: 2rem;
+            border-radius: 10px;
+            background: #f9f9f9;
+        }
+        
+        .input-group {
+            margin: 1rem 0;
+        }
+        
+        label {
+            display: block;
+            margin-bottom: 0.5rem;
+            font-weight: bold;
+        }
+        
+        input[type="text"], 
+        input[type="file"] {
+            width: 100%;
+            padding: 0.8rem;
+            margin: 0.5rem 0;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+        }
+        
+        button {
+            background: #4CAF50;
+            color: white;
+            padding: 1rem 2rem;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 1rem;
+            transition: background 0.3s;
+        }
+        
+        button:hover {
+            background: #45a049;
+        }
+        
+        .instructions {
+            margin-top: 2rem;
+            color: #666;
+            line-height: 1.6;
+        }
+    </style>
+    <script src="script.js"></script>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>P2P Network Manager</h1>
+            <p>Create and manage peer nodes in your decentralized network</p>
+        </div>
+
+        <div class="creation-panel">
+            <h2>Create New Peer Node</h2>
+            
+            <div class="input-group">
+                <label for="peer-address">Peer Address:</label>
+                <input type="text" id="peer-address" 
+                       placeholder="Enter peer address (e.g., localhost:8000)">
+            </div>
+
+            <div class="input-group">
+                <label for="shareDir">Shared Directory:</label>
+                <input type="file" id="shareDir" webkitdirectory directory>
+            </div>
+
+            <div class="input-group">
+                <label for="downloadDir">Download Directory:</label>
+                <input type="file" id="downloadDir" webkitdirectory directory>
+            </div>
+
+            <button onclick="createPeer()">Create New Peer Node</button>
+        </div>
+
+        
+
+        <div class="instructions">
+            <h3>How to Use:</h3>
+            <ol>
+                <li>Enter a unique address for the new peer node</li>
+                <li>Select a shared directory (files to share)</li>
+                <li>Select a download directory (where received files will be stored)</li>
+                <li>Click "Create New Peer Node" to launch the peer interface in a new tab</li>
+                <li>Manage individual peers in their dedicated interface tabs</li>
+            </ol>
+            
+            <h3>Requirements:</h3>
+            <ul>
+                <li>Different peers must use different port numbers</li>
+                <li>Directories must exist before selection</li>
+                <li>Allow popups for this site to open peer interfaces</li>
+            </ul>
+        </div>
+    </div>
+</body>
+</html>
